@@ -49,8 +49,7 @@ func (s *server) handlers() http.Handler {
 
 func (s *server) aperfs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	file := r.PathValue("file")
-	id := strings.TrimSuffix(file, ".json")
+	id := r.PathValue("file")
 	v := s.current.Load()
 	c, found := v.contests[id]
 	if !found {

@@ -31,3 +31,9 @@ APerf 来源于服务已同步的历史赛果。尚未同步的新历史赛果�
 ## 自建服务
 
 将脚本中的 `predictorService` 改为自己的 HTTPS 域名，并相应修改头部 `@downloadURL`、`@updateURL`。完整部署方法见仓库的 `docs/deployment.md`。脚本由 Go 程序构建时嵌入，修改脚本后需要重新构建服务。
+
+## GitHub Actions + Pages 版
+
+按 `docs/github-pages.md` 开启工作流，在发布的 Pages 首页安装 `ac-predictor-better-pages.user.js`。它由同一份榜单代码生成，替换为静态压缩数据读取器，自动配置自己的 Pages 地址。`pages-provider.js` 是生成组件，不是可单独安装的完整油猴脚本。
+
+Pages 数据每轮成功发布后更新，清单每 60 秒检查一次；历史增量在浏览器按比赛开赛时间计算，与 Go 服务使用相同公式。无需为赛中才加入榜单的用户更新参赛者文件。Pages 版与服务版都只支持新版机制；路由器服务的旧 `.json` 接口已移除。

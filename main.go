@@ -26,7 +26,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: ac-predictor <sync|serve> [options]; use sync -h or serve -h for options"
+	const usage = "usage: ac-predictor <sync|serve|export-pages> [options]; use a command with -h for options"
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println(usage)
 		return nil
@@ -41,6 +41,7 @@ func run(ctx context.Context, args []string) error {
 	base := flags.String("atcoder-url", "https://atcoder.jp", "base URL for the contest catalog and results")
 	listen, cert, key := "", "", ""
 	var period time.Duration
+	var pagesOut string
 	switch command {
 	case "sync":
 		flags.BoolVar(&options.full, "full", false, "scan the entire AtCoder contest archive")
@@ -51,6 +52,8 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&cert, "cert", "", "HTTPS certificate PEM file")
 		flags.StringVar(&key, "key", "", "HTTPS private key PEM file")
 		flags.DurationVar(&period, "sync-interval", 15*time.Minute, "automatic sync interval, or 0 to only serve imported data")
+	case "export-pages":
+		flags.StringVar(&pagesOut, "out", "_site", "directory for the GitHub Pages dataset")
 	default:
 		return errors.New(usage)
 	}
@@ -77,6 +80,9 @@ func run(ctx context.Context, args []string) error {
 	if command == "sync" {
 		_, err := syncData(ctx, source, options)
 		return err
+	}
+	if command == "export-pages" {
+		return exportPages(ctx, options.dir, pagesOut)
 	}
 	initial, err := loadState(options.dir)
 	if err != nil {

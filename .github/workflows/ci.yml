@@ -2,6 +2,7 @@ name: Checks
 
 on:
   push:
+    branches-ignore: [predictor-state]
   pull_request:
 
 permissions:
@@ -27,6 +28,9 @@ jobs:
       - run: go build -o build/ac-predictor .
       - run: node --check userscripts/ac-predictor-better.user.js
       - run: node --test userscripts/service.test.cjs
+      - run: node --test userscripts/pages.test.cjs
+      - run: node --test scripts/state-store.test.cjs
+        if: runner.os != 'Windows'
   container:
     runs-on: ubuntu-latest
     steps:

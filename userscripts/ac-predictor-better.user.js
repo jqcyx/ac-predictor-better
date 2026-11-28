@@ -2,7 +2,7 @@
 // @name           ac-predictor-better 中文版
 // @name:ja        ac-predictor-better
 // @namespace      https://atc.jqcyx.qzz.io/
-// @version        3.0.0
+// @version        3.1.0
 // @license        MIT
 // @description    直接从 atc.jqcyx.qzz.io 获取完整 APerf，赛中新用户使用默认值，预测 AtCoder perf 和 rating 变化
 // @description:en predicting rating changes during the AtCoder Contests (Translated to Chinese by zyx2012 and add extension functions）
@@ -349,6 +349,10 @@ const aperfRequests = new Map();
 const aperfFreshMs = 60 * 1000;
 const aperfFallbackMs = 10 * 60 * 1000;
 
+async function loadContestCatalog() {
+    return requestPredictor('/contests');
+}
+
 function getContestAPerf(dictionary, user, defaultAPerf) {
     return Object.prototype.hasOwnProperty.call(dictionary, user) && Number.isFinite(dictionary[user])
         ? dictionary[user] : defaultAPerf;
@@ -499,13 +503,7 @@ class ContestDetails {
 }
 
 async function getContestDetails() {
-    const result = await fetch(`${predictorService}/contests`);
-    if (!result.ok) {
-        EManager.addErrorMessage(`比赛详情获取失败：${result.status}`);
-        EManager.print();
-        throw new Error(`比赛详情获取失败：${result.status}`);
-    }
-    const parsed = await result.json();
+    const parsed = await loadContestCatalog();
     const res = [];
     for (const elem of parsed) {
         if (typeof elem !== "object")

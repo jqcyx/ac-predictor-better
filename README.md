@@ -1,6 +1,6 @@
 # ac-predictor-better
 
-轻量的 AtCoder APerf 数据服务与中文油猴脚本。在比赛中预测 Performance 和 Rating 变化，支持 Windows、Linux、macOS、Docker，以及 Padavan MIPS 路由器。
+轻量的 AtCoder APerf 数据服务与中文油猴脚本。在比赛中预测 Performance 和 Rating 变化，支持 **GitHub Actions + Pages**，也支持 Windows、Linux、macOS、Docker 和 Padavan MIPS 路由器。
 
 服务提供**该场比赛开始前的完整用户 APerf 字典**。赛中才加入榜单的老用户可以立即匹配，未收录的新用户使用该比赛的默认 APerf，不需要等待重新发布参赛者列表。
 
@@ -21,10 +21,22 @@
 - 自动读取比赛目录和公开历史赛果，默认每 15 分钟增量同步。
 - Algorithm 与 Heuristic 分开计算，历史表现按 0.9 衰减加权。
 - 返回完整用户字典，支持 gzip 和 AtCoder 跨域读取。
-- 兼容 `/aperfs/{contest}.json`，同时支持无后缀 `/aperfs/{contest}`。
+- 仅支持新版脚本：服务版使用无后缀 `/aperfs/{contest}`，不再保留旧 `.json` 接口。
+- Actions + Pages 版定时同步并发布压缩数据，无需服务器或路由器。
 - 提供 `/contests` 比赛目录和自带的油猴脚本安装接口。
 - 比赛开始前的数据按时间截取，历史赛果延迟到达后可以重新计算。
 - 油猴脚本具有 60 秒缓存、并发请求合并、繁忙重试和有时限的旧数据回退。
+
+## 无需服务器：GitHub Actions + Pages
+
+1. 将项目推送到自己的公开仓库，默认分支使用 `main`。
+2. 在 **Settings → Pages → Source** 选择 **GitHub Actions**。
+3. 在 **Actions** 手动运行 **Sync and deploy Pages**。
+4. 首次部署成功后，打开 Pages 首页安装专用油猴脚本，禁用其他版本。
+
+后续默认约每 15 分钟同步，历史状态存放在 `predictor-state` 分支。脚本自动使用自己的 Pages 地址，按开赛时间从完整历史计算 APerf，新用户使用默认值。站点不生成每场比赛的 `.json` 文件，仅支持新版脚本。
+
+**[完整启用步骤与数据机制 →](docs/github-pages.md)**。Actions 定时执行可能延迟；Pages 版不会在浏览器请求时实时抓取数据。首次全量同步可能需要多次运行，已完成的进度会保存。
 
 ## 自建：从源码运行
 
@@ -92,11 +104,10 @@ const predictorService = "https://your-domain.example";
 | 路径 | 用途 |
 | --- | --- |
 | `/aperfs/abc486` | ABC486 开赛前的完整 APerf 字典 |
-| `/aperfs/abc486.json` | 同上，兼容旧脚本 |
 | `/contests` | 比赛目录、开赛时间、比赛类型和 rated 范围 |
 | `/ac-predictor-better.user.js` | 安装或更新中文油猴脚本 |
 
-APerf 返回 `{"UserScreenName": 1234.56}`，未知比赛返回 404；根路径 `/` 没有首页，返回 404 正常。历史重算繁忙时可能返回 503 和 `Retry-After: 2`。
+服务版 APerf 返回 `{"UserScreenName": 1234.56}`，未知比赛和旧 `.json` 接口返回 404；根路径 `/` 没有首页，返回 404 正常。历史重算繁忙时可能返回 503 和 `Retry-After: 2`。Pages 版使用自己的压缩数据清单与专用脚本，不提供这些动态服务接口。
 
 ## 赛时数据与计算规则
 
@@ -139,15 +150,19 @@ go test ./...
 go vet ./...
 node --check userscripts/ac-predictor-better.user.js
 node --test userscripts/service.test.cjs
+node --test userscripts/pages.test.cjs
+node --test scripts/state-store.test.cjs
 ```
 
-GitHub Actions 在 Windows、Linux 和 macOS 检查构建与测试，并在 Linux 构建 Docker 镜像。测试使用本地假数据，不会全量抓取 AtCoder。
+GitHub Actions 在 Windows、Linux 和 macOS 检查构建与测试，并在 Linux 构建 Docker 镜像。Pages 重建测试与 Go 接口结果逐项对照；状态分支测试验证同步进度保存和恢复。测试使用本地假数据，不会全量抓取 AtCoder。
 
 ```text
 .
 ├── *.go                       # 同步、数据引擎、HTTP 服务和测试
 ├── userscripts/               # 油猴脚本、测试和使用说明
 ├── docs/deployment.md          # 跨平台部署指南
+├── docs/github-pages.md        # Actions + Pages 启用与数据说明
+├── scripts/                    # Pages 脚本生成及同步进度保存
 ├── build-padavan.ps1           # Padavan MIPS 构建
 ├── Dockerfile / compose.yaml   # 容器部署
 └── .github/workflows/ci.yml    # 自动检查

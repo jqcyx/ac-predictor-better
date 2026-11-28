@@ -1,0 +1,104 @@
+name: Sync and deploy Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      results_only:
+        description: 'Skip additional public user histories (faster, capped performances may be less accurate)'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - '*.go'
+      - go.mod
+      - 'userscripts/**'
+      - 'scripts/**'
+      - '.github/workflows/pages.yml'
+
+# Serialize state writes and deployments; do not interrupt an in-progress sync.
+concurrency:
+  group: predictor-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read Pages URL
+        id: pages
+        uses: actions/configure-pages@v5
+      - name: Build and test
+        run: |
+          go test ./...
+          node --test userscripts/service.test.cjs userscripts/pages.test.cjs
+          node --test scripts/state-store.test.cjs
+          go build -o build/ac-predictor .
+      - name: Restore persistent sync state
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/state-store.sh restore
+      - name: Sync public AtCoder data
+        id: sync
+        continue-on-error: true
+        timeout-minutes: 240
+        env:
+          RESULTS_ONLY: ${{ inputs.results_only }}
+        run: |
+          args=()
+          if [ "$RESULTS_ONLY" = true ]; then args+=(-results-only); fi
+          build/ac-predictor sync -data .sync-state "${args[@]}"
+      - name: Persist progress even if upstream sync failed
+        if: ${{ always() && !cancelled() && (steps.sync.outcome == 'success' || steps.sync.outcome == 'failure') }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/state-store.sh save
+      - name: Keep existing publication on sync failure
+        if: ${{ steps.sync.outcome != 'success' }}
+        run: |
+          echo 'Sync failed or timed out. Cached progress was saved; the previous Pages deployment is unchanged. Rerun to resume.' >&2
+          exit 1
+      - name: Export compressed data and Pages userscript
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          build/ac-predictor export-pages -data .sync-state -out _site
+          node scripts/build-pages-script.cjs --base-url "$PAGES_BASE_URL" --out _site
+          node --check _site/ac-predictor-better-pages.user.js
+          test -z "$(find _site -name '*.json' -print -quit)"
+          size=$(du -sb _site | cut -f1)
+          test "$size" -lt 950000000
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

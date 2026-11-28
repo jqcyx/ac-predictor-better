@@ -2,6 +2,8 @@
 
 本项目是长期运行的 Go 服务，支持 Windows、Linux、macOS，以及专门构建的 Padavan MIPS 设备。部署位置需要能够访问 AtCoder，并提供持久可写的数据目录。自动同步实例应只有一个。
 
+不想运行长期服务时，使用 [GitHub Actions + Pages 版本](github-pages.md)。两者采用同样的完整用户字典和新用户默认 APerf 机制；服务版已移除 `.json` 兼容接口，请安装新版脚本。
+
 ## Docker / Compose
 
 需要 Docker Engine 或 Docker Desktop 与 Compose 插件。在仓库目录运行：

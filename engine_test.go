@@ -102,11 +102,10 @@ func TestOfficialEndpointAfterLateResult(t *testing.T) {
 		path string
 		want float64
 	}{
-		{path: "/aperfs/next.json", want: 2210.53},
 		{path: "/aperfs/next", want: 2210.53},
-		{path: "/aperfs/ahc-next.json", want: 500},
-		{path: "/aperfs/overlap.json", want: 1000},
-		{path: "/aperfs/second.json", want: 0}, // first ended exactly at the start
+		{path: "/aperfs/ahc-next", want: 500},
+		{path: "/aperfs/overlap", want: 1000},
+		{path: "/aperfs/second", want: 0}, // first ended exactly at the start
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -137,13 +136,18 @@ func TestOfficialEndpointAfterLateResult(t *testing.T) {
 		t.Fatalf("unexpected second endpoint, got HTTP %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aperfs/next.json", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy endpoint must be disabled, got HTTP %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/contests", nil))
 	var listed []contest
 	if rec.Code != http.StatusOK || json.NewDecoder(rec.Body).Decode(&listed) != nil || len(listed) != len(catalog) {
 		t.Fatalf("unexpected catalog response: HTTP %d, %v", rec.Code, listed)
 	}
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aperfs/next.json", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aperfs/next", nil))
 	var plaintext map[string]float64
 	if rec.Code != 200 || json.NewDecoder(rec.Body).Decode(&plaintext) != nil || plaintext["CasedUser"] != 2210.53 {
 		t.Fatalf("unexpected identity response: HTTP %d, %v", rec.Code, plaintext)

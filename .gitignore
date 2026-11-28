@@ -26,6 +26,8 @@ sync.lock
 /ac-predictor
 /ac-predictor.exe
 /node_modules/
+/_site/
+/.sync-state/
 .DS_Store
 Thumbs.db
 .idea/
