@@ -1,0 +1,5 @@
+*
+!go.mod
+!*.go
+!userscripts/
+!userscripts/ac-predictor-better.user.js

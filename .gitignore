@@ -1,0 +1,32 @@
+/.gocache/
+/build/
+/data/
+/ataccount.txt
+
+# Private notes and machine-specific deployment details
+/chat.md
+/路由器外网访问说明.md
+/ac-predictor-master.zip
+
+# Runtime data, credentials and certificates
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*token*.txt
+*credentials*.json
+sync.lock
+*.log
+
+# Local build outputs and editor files
+/dist/
+/ac-predictor
+/ac-predictor.exe
+/node_modules/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
