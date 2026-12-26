@@ -33,6 +33,7 @@ type pagesCheckpoint struct {
 }
 type pagesTrack struct {
 	Ends        []int64           `json:"ends"`
+	Revisions   []string          `json:"revisions,omitempty"`
 	Blocks      []pagesBlock      `json:"blocks"`
 	Checkpoints []pagesCheckpoint `json:"checkpoints"`
 }
@@ -78,6 +79,7 @@ func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedRes
 	result := pagesTrack{Ends: []int64{}, Blocks: []pagesBlock{}, Checkpoints: []pagesCheckpoint{}}
 	users := make(map[string]average)
 	block := make([]pagesEvent, 0, pagesBlockSize)
+	var prefix [sha256.Size]byte
 	for i, event := range applied {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -87,7 +89,10 @@ func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedRes
 			return result, err
 		}
 		rows := make(map[string]int)
-		scanner := bufio.NewScanner(file)
+		revision := sha256.New()
+		revision.Write(prefix[:])
+		fmt.Fprintf(revision, "%s\t%d\n", event.ID, event.End)
+		scanner := bufio.NewScanner(io.TeeReader(file, revision))
 		for scanner.Scan() {
 			user, text, ok := strings.Cut(scanner.Text(), "\t")
 			perf, parseErr := strconv.Atoi(text)
@@ -107,6 +112,9 @@ func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedRes
 			return result, err
 		}
 		result.Ends = append(result.Ends, event.End)
+		// The prefix identity stays stable when a later result changes gzip boundaries.
+		revision.Sum(prefix[:0])
+		result.Revisions = append(result.Revisions, hex.EncodeToString(prefix[:16]))
 		block = append(block, pagesEvent{End: event.End, Rows: rows})
 		count := i + 1
 		if len(block) == pagesBlockSize || count == len(applied) {

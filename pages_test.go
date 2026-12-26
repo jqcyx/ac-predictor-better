@@ -89,6 +89,18 @@ func TestPagesExportFixture(t *testing.T) {
 	if len(manifest.Tracks["algorithm"].Blocks) != 3 || len(manifest.Tracks["algorithm"].Checkpoints) != 2 {
 		t.Fatal("wrong block/checkpoint boundaries")
 	}
+	prefixDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(prefixDir, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := exportPagesTrack(context.Background(), dir, prefixDir, st.Algorithm.Applied[:131])
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := manifest.Tracks["algorithm"]
+	if len(full.Revisions) != len(full.Ends) || !reflect.DeepEqual(prefix.Revisions, full.Revisions[:131]) {
+		t.Fatal("appending a result changed an earlier history revision")
+	}
 	if err := filepath.WalkDir(out, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err

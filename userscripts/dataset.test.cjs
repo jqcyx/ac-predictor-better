@@ -21,14 +21,35 @@ const provider = script.slice(script.indexOf('// Native ac-predictor-better'), p
 const expected = JSON.parse(fs.readFileSync(path.join(site, 'expected-test-data')));
 const baseURL = 'https://example.github.io/predictor';
 
-function setup({ decoded = false, missingBlobOnce = false } = {}) {
+function setup({ decoded = false, missingBlobOnce = false, prepared, manifestOverride = manifest => manifest, chunkDelay = 0 } = {}) {
     let now = Date.now();
     let unavailable = false;
     const calls = [], warnings = [], errors = [];
+    const idleTimers = new Map();
+    function tick(ms) {
+        now += ms;
+        for (const [id, timer] of idleTimers) {
+            if (timer.deadline > now) continue;
+            idleTimers.delete(id);
+            timer.fire();
+        }
+    }
     const context = vm.createContext({
         Date: { now: () => now, parse: Date.parse },
-        Response, Blob, DecompressionStream, TextDecoder, Uint8Array, AbortSignal,
-        setTimeout: resolve => { resolve(); },
+        Response, Blob, DecompressionStream, TextDecoder, Uint8Array, AbortController,
+        setTimeout(resolve, delay) {
+            if (delay !== 60000) return resolve();
+            const id = Symbol();
+            idleTimers.set(id, { deadline: now + delay, fire: resolve });
+            return id;
+        },
+        clearTimeout: id => idleTimers.delete(id),
+        caches: prepared && { open: async () => ({
+            match: async key => prepared.get(key)?.clone(),
+            put: async (key, response) => { prepared.set(key, response.clone()); },
+            keys: async () => [...prepared.keys()].map(url => ({ url })),
+            delete: async request => prepared.delete(request.url),
+        }) },
         EManager: {
             addErrorMessage: message => errors.push(message),
             addWarningSet: message => warnings.push(message),
@@ -48,15 +69,26 @@ function setup({ decoded = false, missingBlobOnce = false } = {}) {
             }
             if (!fs.existsSync(local)) return new Response(null, { status: 404 });
             const bytes = fs.readFileSync(local);
-            return new Response(decoded && local.endsWith('.gz') ? gunzipSync(bytes) : bytes);
+            if (local.endsWith('manifest')) return Response.json(manifestOverride(JSON.parse(bytes)));
+            if (decoded) return new Response(gunzipSync(bytes));
+            const parts = [bytes.subarray(0, bytes.length >>> 1), bytes.subarray(bytes.length >>> 1)];
+            return new Response(new ReadableStream({
+                pull(controller) {
+                    const part = parts.shift();
+                    if (!part) return controller.close();
+                    tick(chunkDelay);
+                    assert.equal(options.signal.aborted, false);
+                    controller.enqueue(part);
+                },
+            }, { highWaterMark: 0 }), { headers: { 'Content-Length': String(bytes.length) } });
         },
     });
     vm.runInContext(provider, context);
     return {
         run: source => vm.runInContext(source, context),
-        tick: ms => { now += ms; },
+        tick,
         fail: () => { unavailable = true; },
-        calls, warnings, errors,
+        calls, warnings, errors, context,
     };
 }
 
@@ -107,6 +139,70 @@ test('503 responses are retried with a bounded fallback and unknown contests pro
     const fresh = setup();
     await assert.rejects(fresh.run('getAPerfs("missing")'));
     await assert.rejects(fresh.run('loadDatasetBlob("https://other.example/file")'));
+});
+
+test('preload reports byte progress, shares the active request and survives reopening', async () => {
+    const prepared = new Map();
+    const before = setup({ prepared, chunkDelay: 45000 });
+    const [saved, data] = await Promise.all([
+        before.run('const updates = []; prepareContestAPerfs("live", update => updates.push(update))'),
+        before.run('getAPerfs("live")'),
+    ]);
+    assert.equal(saved, 'saved');
+    assert.equal(data.lateEntrant, 2300);
+    assert.equal(before.calls.filter(path => path.endsWith('.gz')).length, 1);
+    const updates = before.run('updates');
+    assert.ok(updates.some(({ loaded, total }) => loaded > 0 && loaded < total));
+    assert.equal(updates.at(-1).loaded, updates.at(-1).total);
+
+    const reopened = setup({ prepared, manifestOverride(manifest) {
+        // Another result finished after this contest started, changing the last snapshot.
+        const track = manifest.tracks.algorithm;
+        track.ends.push(3001);
+        track.checkpoints.pop();
+        return manifest;
+    } });
+    assert.deepEqual(JSON.parse(JSON.stringify(await reopened.run('getAPerfs("live")'))), expected.live);
+    assert.deepEqual(reopened.calls, ['/predictor/manifest']);
+});
+
+test('updated prior scores invalidate the saved dictionary and blocked storage is reported', async () => {
+    const prepared = new Map();
+    const original = setup({ prepared });
+    await original.run('prepareContestAPerfs("live")');
+    const refreshed = setup({ prepared, manifestOverride(manifest) {
+        manifest.tracks.algorithm.revisions[131] = 'changed';
+        return manifest;
+    } });
+    await refreshed.run('getAPerfs("live")');
+    assert.equal(refreshed.calls.filter(path => path.endsWith('.gz')).length, 1);
+    assert.equal(await setup().run('prepareContestAPerfs("live")'), 'page-only');
+});
+
+test('contest homepage button starts a download and reports a saved copy', async () => {
+    const client = setup({ prepared: new Map() });
+    const createElement = () => ({
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        append(...items) { this.items = items; },
+        addEventListener(type, callback) { this[type] = callback; },
+    });
+    const container = { prepend(panel) { this.panel = panel; } };
+    client.context.document = {
+        location: { pathname: '/contests/live' },
+        getElementById: () => container,
+        createElement,
+    };
+    client.run('registerAPerfDownload()');
+    const [button, , progress, , status] = container.panel.items;
+    const downloading = button.click();
+    assert.equal(button.disabled, true);
+    assert.equal(progress.hidden, false);
+    await downloading;
+    assert.equal(button.disabled, false);
+    assert.equal(progress.value, 100);
+    assert.match(status.textContent, /已保存/);
 });
 
 test('exported installers use the deployment base, including the previous Pages update URL', () => {
