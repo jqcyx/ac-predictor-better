@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +40,7 @@ func run(ctx context.Context, args []string) error {
 	base := flags.String("atcoder-url", "https://atcoder.jp", "base URL for the contest catalog and results")
 	listen, cert, key := "", "", ""
 	var period time.Duration
-	var pagesOut string
+	var pagesOut, baseURL string
 	switch command {
 	case "sync":
 		flags.BoolVar(&options.full, "full", false, "scan the entire AtCoder contest archive")
@@ -49,11 +48,13 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&options.resultsDir, "results-dir", "", "read <contest>.json files locally instead of fetching results")
 	case "serve":
 		flags.StringVar(&listen, "listen", "127.0.0.1:8080", "HTTP or HTTPS listen address")
+		flags.StringVar(&baseURL, "base-url", "", "public base URL for the userscript, including any proxy path prefix")
 		flags.StringVar(&cert, "cert", "", "HTTPS certificate PEM file")
 		flags.StringVar(&key, "key", "", "HTTPS private key PEM file")
 		flags.DurationVar(&period, "sync-interval", 15*time.Minute, "automatic sync interval, or 0 to only serve imported data")
 	case "export-pages":
 		flags.StringVar(&pagesOut, "out", "_site", "directory for the GitHub Pages dataset")
+		flags.StringVar(&baseURL, "base-url", "http://127.0.0.1:8080", "public base URL for the exported userscript")
 	default:
 		return errors.New(usage)
 	}
@@ -65,6 +66,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	if (cert == "") != (key == "") {
 		return errors.New("for HTTPS, specify both -cert and -key")
+	}
+	if baseURL != "" || command == "export-pages" {
+		var err error
+		baseURL, err = normalizeBaseURL(baseURL)
+		if err != nil {
+			return err
+		}
 	}
 	source := &atcoder{
 		client: &http.Client{Timeout: 45 * time.Second},
@@ -82,21 +90,24 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if command == "export-pages" {
-		return exportPages(ctx, options.dir, pagesOut)
+		return exportPages(ctx, options.dir, pagesOut, baseURL)
 	}
 	initial, err := loadState(options.dir)
 	if err != nil {
 		return err
 	}
 	if len(initial.Contests) == 0 {
-		return errors.New("no contest data: run sync on a computer and copy the data directory first")
+		return errors.New("no contest data: run sync with the same data directory first")
 	}
-	service := &server{dir: options.dir, historical: make(chan struct{}, 1)}
-	if err := service.publish(initial); err != nil {
+	datasetDir, err := os.MkdirTemp("", "ac-predictor-dataset-")
+	if err != nil {
 		return err
 	}
-	initial = nil
-	debug.FreeOSMemory()
+	defer os.RemoveAll(datasetDir)
+	service := &server{dir: options.dir, datasetDir: datasetDir, baseURL: baseURL, historical: make(chan struct{}, 1)}
+	if err := service.publish(ctx, initial); err != nil {
+		return err
+	}
 	web := &http.Server{
 		Addr: listen, Handler: service.handlers(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 120 * time.Second,
@@ -114,6 +125,7 @@ func serve(ctx context.Context, web *http.Server, cert, key string, service *ser
 		if period == 0 {
 			return
 		}
+		var pending *state
 		for ctx.Err() == nil {
 			select {
 			case service.historical <- struct{}{}:
@@ -125,12 +137,17 @@ func serve(ctx context.Context, web *http.Server, cert, key string, service *ser
 				log.Printf("sync: %v", err)
 			}
 			if st != nil {
-				if err := service.publish(st); err != nil {
-					log.Print(err)
-				}
+				pending = st
 			}
-			st = nil
-			debug.FreeOSMemory()
+			if pending != nil {
+				if err := service.publish(ctx, pending); err != nil {
+					log.Print(err)
+				} else {
+					pending = nil
+				}
+			} else if err == nil {
+				service.markDatasetChecked()
+			}
 			<-service.historical
 			timer := time.NewTimer(period)
 			select {

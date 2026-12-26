@@ -93,8 +93,8 @@ func TestOfficialEndpointAfterLateResult(t *testing.T) {
 	if err == nil || st == nil || st.Pending != 3 {
 		t.Fatalf("expected late import to be published: %#v, %v", st, err)
 	}
-	s := &server{dir: dir, historical: make(chan struct{}, 1)}
-	if err := s.publish(st); err != nil {
+	s := &server{dir: dir, datasetDir: t.TempDir(), historical: make(chan struct{}, 1)}
+	if err := s.publish(ctx, st); err != nil {
 		t.Fatal(err)
 	}
 	h := s.handlers()

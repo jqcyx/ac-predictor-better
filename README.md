@@ -1,19 +1,17 @@
 # ac-predictor-better
 
-轻量的 AtCoder APerf 数据服务与中文油猴脚本。在比赛中预测 Performance 和 Rating 变化，支持 **GitHub Actions + Pages**，也支持 Windows、Linux、macOS、Docker 和 Padavan MIPS 路由器。
+轻量的 AtCoder APerf 数据服务与中文油猴脚本。在比赛中预测 Performance 和 Rating 变化，支持 **GitHub Actions + Pages**，也可以在 Windows、Linux、macOS 或 Docker 上运行 Go 同步服务。
 
 服务提供**该场比赛开始前的完整用户 APerf 字典**。赛中才加入榜单的老用户可以立即匹配，未收录的新用户使用该比赛的默认 APerf，不需要等待重新发布参赛者列表。
 
 ## 直接使用
 
-已提供 HTTPS 服务：`https://atc.jqcyx.qzz.io`。
-
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 或兼容的脚本管理器。
-2. **[点击安装 ac-predictor-better 中文版](https://atc.jqcyx.qzz.io/ac-predictor-better.user.js)**。
+2. 从你的 Pages 站点或 Go 服务首页点击 **安装油猴脚本**。
 3. 禁用旧版 ac-predictor / ac-predictor-zh，避免重复修改榜单。
 4. 刷新 AtCoder 比赛榜单。
 
-普通、虚拟参赛和扩展榜单均支持。安装链接若只显示代码，可把 [`userscripts/ac-predictor-better.user.js`](userscripts/ac-predictor-better.user.js) 的完整内容复制到新建脚本中。公开服务运行在个人设备上，长期使用也可以按下文自行部署。
+普通、虚拟参赛和扩展榜单均支持。安装链接若只显示代码，可把部署站点安装链接返回的完整代码复制到新建脚本中。
 
 ## 主要功能
 
@@ -21,9 +19,9 @@
 - 自动读取比赛目录和公开历史赛果，默认每 15 分钟增量同步。
 - Algorithm 与 Heuristic 分开计算，历史表现按 0.9 衰减加权。
 - 返回完整用户字典，支持 gzip 和 AtCoder 跨域读取。
-- 仅支持新版脚本：服务版使用无后缀 `/aperfs/{contest}`，不再保留旧 `.json` 接口。
-- Actions + Pages 版定时同步并发布压缩数据，无需服务器或路由器。
-- 提供 `/contests` 比赛目录和自带的油猴脚本安装接口。
+- Actions + Pages 与 Go 服务使用同一油猴脚本和数据接口 `/manifest`、`/data/<哈希>.gz`。
+- Actions + Pages 定时同步并发布压缩数据，无需运行常驻进程。
+- Go 服务保留 `/contests` 和 `/aperfs/{contest}`，供直接读取比赛目录或完整字典的程序使用。
 - 比赛开始前的数据按时间截取，历史赛果延迟到达后可以重新计算。
 - 油猴脚本具有 60 秒缓存、并发请求合并、繁忙重试和有时限的旧数据回退。
 
@@ -32,9 +30,9 @@
 1. 将项目推送到自己的公开仓库，默认分支使用 `main`。
 2. 在 **Settings → Pages → Source** 选择 **GitHub Actions**。
 3. 在 **Actions** 手动运行 **Sync and deploy Pages**。
-4. 首次部署成功后，打开 Pages 首页安装专用油猴脚本，禁用其他版本。
+4. 首次部署成功后，打开 Pages 首页安装油猴脚本，禁用其他版本。
 
-后续默认约每 15 分钟同步，历史状态存放在 `predictor-state` 分支。脚本自动使用自己的 Pages 地址，按开赛时间从完整历史计算 APerf，新用户使用默认值。站点不生成每场比赛的 `.json` 文件，仅支持新版脚本。
+后续默认约每 15 分钟同步，历史状态存放在 `predictor-state` 分支。发布时自动写入 Pages 地址。脚本按开赛时间从完整历史计算 APerf，新用户使用默认值。
 
 **[完整启用步骤与数据机制 →](docs/github-pages.md)**。Actions 定时执行可能延迟；Pages 版不会在浏览器请求时实时抓取数据。首次全量同步可能需要多次运行，已完成的进度会保存。
 
@@ -60,7 +58,7 @@ go build -trimpath -o build/ac-predictor.exe .
 .\build\ac-predictor.exe serve -data .\data -listen 127.0.0.1:8080
 ```
 
-打开 `http://127.0.0.1:8080/contests` 检查服务，或查询对应比赛：
+打开 `http://127.0.0.1:8080/` 检查服务状态，或查询某场比赛的原始字典：
 
 ```sh
 curl http://127.0.0.1:8080/aperfs/abc486
@@ -87,33 +85,31 @@ docker compose down
 
 `down` 保留数据，`down -v` 会删除数据卷。不要同时让多个进程更新同一个数据目录。托管平台部署需提供持久可写的 `/data`，容器端口为 `8080`。
 
-更多内容见 **[部署指南](docs/deployment.md)**，包括其他 Docker 平台、HTTPS、Cloudflare、动态 IPv6、Padavan 构建及故障恢复。
+更多内容见 **[部署指南](docs/deployment.md)**，包括 Docker 托管、HTTPS 及故障恢复。
 
 ## 使用自己的域名
 
-部署完成后，编辑 [`userscripts/ac-predictor-better.user.js`](userscripts/ac-predictor-better.user.js)：
+Go 服务在返回安装脚本时根据访问地址生成数据源和更新链接。使用 HTTPS 反向代理或站点子路径时，通过 `-base-url` 提供完整外部地址：
 
-```js
-const predictorService = "https://your-domain.example";
+```sh
+./build/ac-predictor serve -data ./data -base-url https://predictor.example.com
 ```
 
-再将脚本头部的 `@downloadURL`、`@updateURL` 改为自己域名的 `/ac-predictor-better.user.js`；`@namespace` 可一起改为自己的项目地址。修改后重新构建 Go 程序，因为安装脚本会在构建时嵌入二进制。
-
-服务 URL 示例：
+Pages 工作流自动读取仓库的 Pages 地址。两种部署均使用下列路径：
 
 | 路径 | 用途 |
 | --- | --- |
-| `/aperfs/abc486` | ABC486 开赛前的完整 APerf 字典 |
-| `/contests` | 比赛目录、开赛时间、比赛类型和 rated 范围 |
+| `/manifest` | 比赛目录、数据生成时间以及压缩快照和增量的索引 |
+| `/data/<哈希>.gz` | gzip 压缩的历史数据，由脚本按开赛时间恢复为完整 APerf 字典 |
 | `/ac-predictor-better.user.js` | 安装或更新中文油猴脚本 |
 
-服务版 APerf 返回 `{"UserScreenName": 1234.56}`，未知比赛和旧 `.json` 接口返回 404；根路径 `/` 没有首页，返回 404 正常。历史重算繁忙时可能返回 503 和 `Retry-After: 2`。Pages 版使用自己的压缩数据清单与专用脚本，不提供这些动态服务接口。
+Go 服务还提供 `/contests` 和 `/aperfs/{contest}`。前者返回比赛目录，后者直接返回 `{"UserScreenName": 1234.56}`。未知比赛返回 404，历史重算繁忙时可能返回 503 和 `Retry-After: 2`。
 
 ## 赛时数据与计算规则
 
 脚本按榜单用户名从完整字典取值。用户在赛中才出现在榜单，并不会影响查询；未收录的新用户使用比赛默认值。目前 Algorithm 比赛通常为 **1200**，Heuristic 为 **1000**，历史比赛沿用原脚本的相应规则。
 
-脚本 60 秒内复用完整字典，过期后重新请求；临时错误最多请求 3 次。若当前页面已取得 10 分钟内的数据，会显示警告并临时使用；没有有效旧数据时显示错误，不会静默把所有老用户当作新人。详见 [脚本说明](userscripts/README.md)。
+脚本每 60 秒检查数据清单，相关数据未变化时复用已重建的字典。临时网络错误会重试，当前页面有 10 分钟内的数据时会提示并暂用。详见 [脚本说明](userscripts/README.md)。
 
 APerf 使用服务已经同步的历史赛果，并非每次打开榜单都逐个抓取所有人的历史。尚未发布或尚未同步的赛果不会凭空补齐。比赛元信息也需要先同步到服务，才能查询该比赛。
 
@@ -149,12 +145,11 @@ APerf 使用服务已经同步的历史赛果，并非每次打开榜单都逐�
 go test ./...
 go vet ./...
 node --check userscripts/ac-predictor-better.user.js
-node --test userscripts/service.test.cjs
-node --test userscripts/pages.test.cjs
+node --test userscripts/dataset.test.cjs
 node --test scripts/state-store.test.cjs
 ```
 
-GitHub Actions 在 Windows、Linux 和 macOS 检查构建与测试，并在 Linux 构建 Docker 镜像。Pages 重建测试与 Go 接口结果逐项对照；状态分支测试验证同步进度保存和恢复。测试使用本地假数据，不会全量抓取 AtCoder。
+GitHub Actions 在 Windows、Linux 和 macOS 检查构建与测试，并在 Linux 构建 Docker 镜像。测试比较两种部署的清单、压缩数据和安装脚本，并以 Go 的完整字典接口校验浏览器重建结果。状态分支测试验证同步进度保存和恢复。测试使用本地假数据。
 
 ```text
 .
@@ -162,8 +157,7 @@ GitHub Actions 在 Windows、Linux 和 macOS 检查构建与测试，并在 Linu
 ├── userscripts/               # 油猴脚本、测试和使用说明
 ├── docs/deployment.md          # 跨平台部署指南
 ├── docs/github-pages.md        # Actions + Pages 启用与数据说明
-├── scripts/                    # Pages 脚本生成及同步进度保存
-├── build-padavan.ps1           # Padavan MIPS 构建
+├── scripts/                    # Actions 同步进度保存
 ├── Dockerfile / compose.yaml   # 容器部署
 └── .github/workflows/ci.yml    # 自动检查
 ```

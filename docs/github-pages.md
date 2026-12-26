@@ -1,6 +1,6 @@
 # GitHub Actions + GitHub Pages
 
-这个版本无需运行路由器、服务器或 Cloudflare 服务。Actions 定时同步 AtCoder 的公开历史赛果，Pages 发布压缩数据和专用油猴脚本。没有旧版 `/aperfs/比赛ID.json`，也不按每场比赛生成一份完整用户字典。
+Actions 定时同步 AtCoder 的公开历史赛果，Pages 发布与 Go 服务相同的压缩数据接口和油猴脚本。浏览器按比赛开赛时间从快照和增量重建完整 APerf 字典。
 
 ## 首次启用
 
@@ -9,7 +9,7 @@
 3. 打开 **Actions**，如果是 Fork，先允许本仓库运行工作流。
 4. 选择 **Sync and deploy Pages → Run workflow**，保持 `results_only` 默认未勾选并运行。
 5. 等待首次同步和部署完成，打开该次运行的 **github-pages** 地址。
-6. 在 Pages 首页点击 **安装 Pages 专用油猴脚本**，禁用其他版本，再刷新 AtCoder 榜单。
+6. 在 Pages 首页点击 **安装油猴脚本**，禁用其他版本，再刷新 AtCoder 榜单。
 
 不需要填写个人 API Token。工作流使用 GitHub 自带的 `GITHUB_TOKEN`，同步任务申请仓库内容写入权限，部署任务申请 Pages 和 OIDC 权限。若组织策略禁用 Actions、Pages 或令牌写入，需要仓库管理员开放相应权限。
 
@@ -22,10 +22,10 @@ https://你的用户名.github.io/仓库名/
 安装地址为：
 
 ```text
-https://你的用户名.github.io/仓库名/ac-predictor-better-pages.user.js
+https://你的用户名.github.io/仓库名/ac-predictor-better.user.js
 ```
 
-工作流从 GitHub Pages 配置读取真实网址，自动写入脚本的数据源、更新地址和仓库子路径，不需要手动替换作者域名。若在 Pages 设置中绑定自定义域名，重新运行工作流后重新安装该域名下的脚本。
+工作流从 GitHub Pages 配置读取实际网址，自动写入脚本的数据源、更新地址和仓库子路径。已安装的 Pages 旧版可通过原安装地址自动更新。若在 Pages 设置中绑定自定义域名，重新运行工作流后从新地址安装。
 
 ## 同步频率和首次耗时
 
@@ -47,11 +47,12 @@ GitHub 定时任务可能排队、延迟或被跳过，不能保证严格每 15 
 index.html                            # 数据状态与脚本安装入口
 manifest                              # 格式版本、生成时间、比赛目录和数据索引
 data/<内容 SHA-256>.gz                # 压缩快照和历史增量
-ac-predictor-better-pages.user.js      # 自动配置当前 Pages 地址的新版脚本
+ac-predictor-better.user.js            # 自动配置当前 Pages 地址的通用脚本
+ac-predictor-better-pages.user.js      # 供已安装的 Pages 旧版自动更新
 .nojekyll
 ```
 
-`manifest` 和压缩包内部使用 JSON 序列化，但**不发布 `.json` 文件，也不提供旧脚本接口**。增量以历史赛果分组，不是按赛中参赛名单导出。
+`manifest` 和压缩包内部使用 JSON 序列化。增量以历史赛果分组，两个部署的脚本都使用 `/manifest` 和 `/data/<哈希>.gz`。
 
 Algorithm 和 Heuristic 分开存储。每 64 场已同步赛果组成一个增量块，每 128 场保存一份累计快照，最后再保存最新快照。快照保留每个用户的加权总和与权重，浏览器继续使用同样的 `0.9` 递推公式。
 
@@ -59,7 +60,7 @@ Algorithm 和 Heuristic 分开存储。每 64 场已同步赛果组成一个增�
 
 最终得到完整用户字典，赛中加入榜单的老用户可以直接匹配；字典中没有的新用户使用比赛默认 APerf。清单每 60 秒检查一次，数据内容未变时不重复下载大快照。网络异常可提示并暂用本页 10 分钟内的数据。
 
-需要支持 `fetch`、`DecompressionStream` 的现代浏览器，推荐当前版本 Chrome、Edge 或 Firefox，以及 Tampermonkey。Pages 负责 HTTPS 与静态跨域读取；新脚本不再请求作者路由器上的服务。
+需要支持 `fetch`、`DecompressionStream` 的现代浏览器，推荐当前版本 Chrome、Edge 或 Firefox，以及 Tampermonkey。Pages 提供 HTTPS 与静态跨域读取。
 
 ## 本地导出和检查
 
@@ -68,16 +69,15 @@ Algorithm 和 Heuristic 分开存储。每 64 场已同步赛果组成一个增�
 ```sh
 go build -o build/ac-predictor .
 ./build/ac-predictor sync -data ./data
-./build/ac-predictor export-pages -data ./data -out ./_site
-node scripts/build-pages-script.cjs \
-  --base-url https://你的用户名.github.io/仓库名 --out ./_site
+./build/ac-predictor export-pages -data ./data -out ./_site \
+  -base-url https://你的用户名.github.io/仓库名
 ```
 
 `export-pages` 要求输出目录不存在或为空，防止旧文件被意外发布。再次导出时使用新的空目录。Windows 把程序路径替换为对应的 `.exe`。
 
 ```sh
 go test ./...
-node --test userscripts/service.test.cjs userscripts/pages.test.cjs
+node --test userscripts/dataset.test.cjs
 node --test scripts/state-store.test.cjs
 ```
 

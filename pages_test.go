@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -69,10 +71,11 @@ func TestPagesExportFixture(t *testing.T) {
 	if out == "" {
 		out = filepath.Join(t.TempDir(), "site")
 	}
-	if err := exportPages(context.Background(), dir, out); err != nil {
+	const baseURL = "https://example.github.io/predictor"
+	if err := exportPages(context.Background(), dir, out, baseURL); err != nil {
 		t.Fatal(err)
 	}
-	if err := exportPages(context.Background(), dir, out); err == nil {
+	if err := exportPages(context.Background(), dir, out, baseURL); err == nil {
 		t.Fatal("must reject a nonempty output directory")
 	}
 	var manifest pagesManifest
@@ -97,14 +100,54 @@ func TestPagesExportFixture(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{dir: dir, historical: make(chan struct{}, 1)}
-	if err := s.publish(st); err != nil {
+	s := &server{dir: dir, datasetDir: t.TempDir(), baseURL: baseURL, historical: make(chan struct{}, 1)}
+	if err := s.publish(context.Background(), st); err != nil {
 		t.Fatal(err)
+	}
+	handler := s.handlers()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/manifest", nil))
+	var servedManifest pagesManifest
+	if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		json.Unmarshal(rec.Body.Bytes(), &servedManifest) != nil {
+		t.Fatalf("serve manifest: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+	servedManifest.GeneratedAt = manifest.GeneratedAt
+	if !reflect.DeepEqual(servedManifest, manifest) {
+		t.Fatal("Go service and Pages export returned different manifest data")
+	}
+	blobs, err := os.ReadDir(filepath.Join(out, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blob := range blobs {
+		path := "data/" + blob.Name()
+		want, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/"+path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+			rec.Header().Get("Content-Encoding") != "" || !bytes.Equal(rec.Body.Bytes(), want) {
+			t.Fatalf("serve %s: HTTP %d or response differs from exported bytes", path, rec.Code)
+		}
+	}
+	wantScript, err := os.ReadFile(filepath.Join(out, userscriptName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+userscriptName, nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), wantScript) {
+		t.Fatal("Go service and Pages export returned different installers at the same base URL")
 	}
 	expected := map[string]map[string]float64{}
 	for _, id := range []string{"live", "old", "overlap", "before", "ahc", "unrated"} {
 		rec := httptest.NewRecorder()
-		s.handlers().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aperfs/"+id, nil))
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aperfs/"+id, nil))
 		var data map[string]float64
 		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &data) != nil {
 			t.Fatalf("handler %s: %d", id, rec.Code)
@@ -123,7 +166,7 @@ func TestPagesExportFixture(t *testing.T) {
 }
 
 func TestPagesExportRequiresInitializedData(t *testing.T) {
-	if err := exportPages(context.Background(), t.TempDir(), filepath.Join(t.TempDir(), "site")); err == nil {
+	if err := exportPages(context.Background(), t.TempDir(), filepath.Join(t.TempDir(), "site"), "https://example.com"); err == nil {
 		t.Fatal("empty data must not be published")
 	}
 }

@@ -27,8 +27,7 @@ jobs:
       - run: go vet ./...
       - run: go build -o build/ac-predictor .
       - run: node --check userscripts/ac-predictor-better.user.js
-      - run: node --test userscripts/service.test.cjs
-      - run: node --test userscripts/pages.test.cjs
+      - run: node --test userscripts/dataset.test.cjs
       - run: node --test scripts/state-store.test.cjs
         if: runner.os != 'Windows'
   container:

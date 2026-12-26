@@ -48,7 +48,7 @@ jobs:
       - name: Build and test
         run: |
           go test ./...
-          node --test userscripts/service.test.cjs userscripts/pages.test.cjs
+          node --test userscripts/dataset.test.cjs
           node --test scripts/state-store.test.cjs
           go build -o build/ac-predictor .
       - name: Restore persistent sync state
@@ -79,9 +79,8 @@ jobs:
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
-          build/ac-predictor export-pages -data .sync-state -out _site
-          node scripts/build-pages-script.cjs --base-url "$PAGES_BASE_URL" --out _site
-          node --check _site/ac-predictor-better-pages.user.js
+          build/ac-predictor export-pages -data .sync-state -out _site -base-url "$PAGES_BASE_URL"
+          node --check _site/ac-predictor-better.user.js
           test -z "$(find _site -name '*.json' -print -quit)"
           size=$(du -sb _site | cut -f1)
           test "$size" -lt 950000000

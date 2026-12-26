@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,7 +62,16 @@ func pagesBlob(out string, value any) (string, error) {
 	}
 	digest := sha256.Sum256(buffer.Bytes())
 	name := "data/" + hex.EncodeToString(digest[:]) + ".gz"
-	return name, os.WriteFile(filepath.Join(out, filepath.FromSlash(name)), buffer.Bytes(), 0644)
+	path := filepath.Join(out, filepath.FromSlash(name))
+	if _, err := os.Stat(path); err == nil {
+		return name, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return name, writeAtomic(path, func(w io.Writer) error {
+		_, err := buffer.WriteTo(w)
+		return err
+	})
 }
 
 func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedResult) (pagesTrack, error) {
@@ -118,7 +128,34 @@ func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedRes
 	return result, nil
 }
 
-func exportPages(ctx context.Context, dir, out string) error {
+func buildDataset(ctx context.Context, dir, out string, st *state, reuse map[string]pagesTrack) (*pagesManifest, error) {
+	if err := os.MkdirAll(filepath.Join(out, "data"), 0755); err != nil {
+		return nil, err
+	}
+	manifest := &pagesManifest{Version: 1, Pending: st.Pending, Tracks: make(map[string]pagesTrack)}
+	for _, c := range st.Contests {
+		manifest.Contests = append(manifest.Contests, c)
+	}
+	sort.Slice(manifest.Contests, func(i, j int) bool {
+		a, b := manifest.Contests[i], manifest.Contests[j]
+		return a.Start < b.Start || a.Start == b.Start && a.ID < b.ID
+	})
+	for _, kind := range []string{"algorithm", "heuristic"} {
+		track, ok := reuse[kind]
+		if !ok {
+			var err error
+			track, err = exportPagesTrack(ctx, dir, out, st.track(kind).Applied)
+			if err != nil {
+				return nil, fmt.Errorf("export %s: %w", kind, err)
+			}
+		}
+		manifest.Tracks[kind] = track
+	}
+	manifest.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
+	return manifest, nil
+}
+
+func exportPages(ctx context.Context, dir, out, baseURL string) error {
 	st, err := loadState(dir)
 	if err != nil {
 		return err
@@ -131,23 +168,9 @@ func exportPages(ctx context.Context, dir, out string) error {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(out, "data"), 0755); err != nil {
+	manifest, err := buildDataset(ctx, dir, out, st, nil)
+	if err != nil {
 		return err
-	}
-	manifest := pagesManifest{Version: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Pending: st.Pending, Tracks: make(map[string]pagesTrack)}
-	for _, c := range st.Contests {
-		manifest.Contests = append(manifest.Contests, c)
-	}
-	sort.Slice(manifest.Contests, func(i, j int) bool {
-		a, b := manifest.Contests[i], manifest.Contests[j]
-		return a.Start < b.Start || a.Start == b.Start && a.ID < b.ID
-	})
-	for _, kind := range []string{"algorithm", "heuristic"} {
-		track, err := exportPagesTrack(ctx, dir, out, st.track(kind).Applied)
-		if err != nil {
-			return fmt.Errorf("export %s: %w", kind, err)
-		}
-		manifest.Tracks[kind] = track
 	}
 	body, err := json.Marshal(manifest)
 	if err != nil {
@@ -159,7 +182,13 @@ func exportPages(ctx context.Context, dir, out string) error {
 	if err := os.WriteFile(filepath.Join(out, ".nojekyll"), nil, 0644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(out, "index.html"), []byte(pagesIndex), 0644)
+	for _, name := range []string{userscriptName, previousPagesScriptName} {
+		// Keep the previous installer URL working for automatic Pages updates.
+		if err := os.WriteFile(filepath.Join(out, name), renderUserscript(baseURL, name), 0644); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(out, "index.html"), []byte(datasetIndex), 0644)
 }
 
-const pagesIndex = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ac-predictor-better · GitHub Pages</title><style>body{max-width:760px;margin:60px auto;padding:0 24px;font:17px/1.7 system-ui;color:#223}a{color:#1666c5}code{background:#eee;padding:2px 5px}</style><h1>ac-predictor-better</h1><p>GitHub Actions 同步数据，GitHub Pages 提供完整 APerf 历史，新用户使用比赛默认值。</p><p><a href="./ac-predictor-better-pages.user.js">安装 Pages 专用油猴脚本</a>（安装后请禁用其他版本）</p><p id="status">正在读取数据状态…</p><p>本站仅支持新版脚本，没有旧版每场比赛的 .json 接口。Actions 定时同步可能延迟；本站不是实时运行的后台服务。</p><script>fetch('./manifest?t='+Date.now()).then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(m=>{document.getElementById('status').textContent='数据生成时间：'+new Date(m.generatedAt).toLocaleString()+'；比赛数：'+m.contests.length+'；待同步赛果：'+m.pending}).catch(e=>{document.getElementById('status').textContent='数据尚未就绪：'+e.message})</script></html>`
+const datasetIndex = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ac-predictor-better</title><style>body{max-width:760px;margin:60px auto;padding:0 24px;font:17px/1.7 system-ui;color:#223}a{color:#1666c5}</style><h1>ac-predictor-better</h1><p><a href="./ac-predictor-better.user.js">安装油猴脚本</a>（安装后请禁用其他版本）</p><p id="status">正在读取数据状态…</p><script>fetch('./manifest?t='+Date.now()).then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(m=>{document.getElementById('status').textContent='数据时间：'+new Date(m.generatedAt).toLocaleString()+'；比赛数：'+m.contests.length+'；待同步赛果：'+m.pending}).catch(e=>{document.getElementById('status').textContent='数据尚未就绪：'+e.message})</script></html>`
