@@ -84,7 +84,7 @@ func exportPagesTrack(ctx context.Context, dir, out string, applied []appliedRes
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		file, err := os.Open(resultPath(dir, event.ID))
+		file, err := os.Open(event.path(dir))
 		if err != nil {
 			return result, err
 		}

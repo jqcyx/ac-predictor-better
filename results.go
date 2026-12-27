@@ -251,6 +251,14 @@ func resultPath(dir, id string) string {
 	return filepath.Join(dir, "results", id+".tsv")
 }
 
+func (result appliedResult) path(dir string) string {
+	id := result.ID
+	if result.Revision != "" {
+		id += "." + result.Revision
+	}
+	return resultPath(dir, id)
+}
+
 func fetchResult(ctx context.Context, source *atcoder, resultsDir, id string) (io.ReadCloser, error) {
 	if resultsDir != "" {
 		return os.Open(filepath.Join(resultsDir, id+".json"))
@@ -263,8 +271,8 @@ func fetchResult(ctx context.Context, source *atcoder, resultsDir, id string) (i
 	return input, err
 }
 
-func scanResult(ctx context.Context, dir, id string, users map[string]average) error {
-	file, err := os.Open(resultPath(dir, id))
+func scanResult(ctx context.Context, dir string, result appliedResult, users map[string]average) error {
+	file, err := os.Open(result.path(dir))
 	if err != nil {
 		return err
 	}
@@ -276,11 +284,11 @@ func scanResult(ctx context.Context, dir, id string, users map[string]average) e
 		}
 		user, perfText, ok := strings.Cut(scanner.Text(), "\t")
 		if !ok {
-			return fmt.Errorf("%s: invalid cached result", id)
+			return fmt.Errorf("%s: invalid cached result", result.ID)
 		}
 		perf, err := strconv.Atoi(perfText)
 		if err != nil {
-			return fmt.Errorf("%s: invalid cached performance: %w", id, err)
+			return fmt.Errorf("%s: invalid cached performance: %w", result.ID, err)
 		}
 		users[user] = users[user].add(perf)
 	}

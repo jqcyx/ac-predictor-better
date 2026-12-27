@@ -13,12 +13,14 @@ import (
 )
 
 type syncOptions struct {
-	dir         string
-	catalog     string
-	resultsDir  string
-	resultsOnly bool
-	full        bool
-	delay       time.Duration
+	dir            string
+	catalog        string
+	resultsDir     string
+	resultsOnly    bool
+	full           bool
+	delay          time.Duration
+	refreshFrom    string
+	refreshThrough string
 }
 
 func lockData(dir string) (func(), error) {
@@ -72,37 +74,33 @@ func syncData(ctx context.Context, source *atcoder, options syncOptions) (*state
 		}
 	})
 
+	histories := historyLookup{source: source, users: make(map[string]map[string]int)}
+	var stagedDir string
+	if options.refreshFrom != "" {
+		stagedDir, err = prepareRefresh(ctx, options, &histories, old, finished)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var algorithm, heuristic []appliedResult
 	var fetchError error
 	pending, fetched, fallbacks := 0, 0, 0
-	histories := historyLookup{source: source, users: make(map[string]map[string]int)}
 	for _, c := range finished {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		path := resultPath(options.dir, c.ID)
+		r := appliedResult{ID: c.ID, End: c.end(), Revision: old.Revised[c.ID]}
+		path := r.path(options.dir)
 		if _, err := os.Stat(path); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
-			if fetchError != nil && options.resultsDir == "" {
+			if stagedDir != "" || fetchError != nil && options.resultsDir == "" {
 				pending++
 				continue
 			}
-			input, err := fetchResult(ctx, source, options.resultsDir, c.ID)
-			if err == nil {
-				var n int
-				var history func(string) (int, bool, error)
-				if !options.resultsOnly && options.resultsDir == "" {
-					history = func(user string) (int, bool, error) { return histories.performance(ctx, c.ID, user) }
-				}
-				n, err = cacheResults(path, input, c, history)
-				_ = input.Close()
-				if err == nil {
-					fetched++
-					fallbacks += n
-				}
-			}
+			n, err := fetchAndCacheResult(ctx, options, &histories, c, path)
 			if err != nil {
 				pending++
 				if fetchError == nil && (options.resultsDir != "" || !errors.Is(err, errResultsPending)) {
@@ -110,9 +108,10 @@ func syncData(ctx context.Context, source *atcoder, options syncOptions) (*state
 				}
 				continue
 			}
+			fetched++
+			fallbacks += n
 			log.Printf("cached %s", c.ID)
 		}
-		r := appliedResult{ID: c.ID, End: c.end()}
 		if c.Type == "heuristic" {
 			heuristic = append(heuristic, r)
 		} else {
@@ -135,7 +134,25 @@ func syncData(ctx context.Context, source *atcoder, options syncOptions) (*state
 	} else {
 		old = nil
 	}
+	if stagedDir != "" {
+		if err := os.RemoveAll(stagedDir); err != nil {
+			return old, fmt.Errorf("remove completed refresh staging area: %w", err)
+		}
+	}
 	log.Printf("sync: %d contests, %d completed results, %d newly cached, %d pending, %d new rows using capped Performance",
 		len(contests), len(algorithm)+len(heuristic), fetched, pending, fallbacks)
 	return old, fetchError
+}
+
+func fetchAndCacheResult(ctx context.Context, options syncOptions, histories *historyLookup, c contest, path string) (int, error) {
+	input, err := fetchResult(ctx, histories.source, options.resultsDir, c.ID)
+	if err != nil {
+		return 0, err
+	}
+	defer input.Close()
+	var history func(string) (int, bool, error)
+	if !options.resultsOnly && options.resultsDir == "" {
+		history = func(user string) (int, bool, error) { return histories.performance(ctx, c.ID, user) }
+	}
+	return cacheResults(path, input, c, history)
 }

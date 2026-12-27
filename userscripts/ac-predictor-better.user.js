@@ -2,9 +2,9 @@
 // @name           __PREDICTOR_DISPLAY_NAME__
 // @name:ja        ac-predictor-better
 // @namespace      __PREDICTOR_BASE_URL__/
-// @version        3.3.0
+// @version        3.4.0
 // @license        MIT
-// @description    提前下载赛前 APerf，预测 AtCoder Performance 和 Rating 变化
+// @description    自动预下载赛前 APerf，预测 AtCoder Performance 和 Rating 变化
 // @description:en predicting rating changes during the AtCoder Contests (Translated to Chinese by zyx2012 and add extension functions）
 // @description:ja AtCoderコンテストでratingのへんか変化をよそく予測します(zyx2012よりかんからだ簡体じ字ちゅうごく中国ご語にほんやく翻訳、かくちょう拡張きのう機能をついか追加)
 // @author         zyx2012
@@ -410,12 +410,13 @@ async function requestDataset(path, compressed = false, onProgress) {
     }
 }
 
-async function loadDatasetManifest() {
-    if (datasetManifestCache && Date.now() - datasetManifestCache.fetchedAt < aperfFreshMs) return datasetManifestCache.data;
+async function loadDatasetManifest(reload = false) {
+    if (!reload && datasetManifestCache && Date.now() - datasetManifestCache.fetchedAt < aperfFreshMs) return datasetManifestCache.data;
     if (datasetManifestRequest) return datasetManifestRequest;
     datasetManifestRequest = (async () => {
         try {
-            const data = await requestDataset(`manifest?t=${Math.floor(Date.now() / aperfFreshMs)}`);
+            const stamp = reload ? Date.now() : Math.floor(Date.now() / aperfFreshMs);
+            const data = await requestDataset(`manifest?t=${stamp}`);
             if (data?.version !== 1 || !Array.isArray(data.contests) || !data.tracks) throw new Error('不支持的数据格式');
             if (Date.now() - Date.parse(data.generatedAt) > 2 * 60 * 60 * 1000) {
                 EManager.addWarningSet(`数据超过两小时未更新（${data.generatedAt}），APerf 可能缺少最近赛果。`);
@@ -513,71 +514,47 @@ async function readPreparedAPerfs(contestScreenName, identity) {
     }
 }
 
-async function prepareContestAPerfs(contestScreenName, onProgress) {
-    const data = await getAPerfs(contestScreenName, onProgress);
-    const entry = aperfCache.get(contestScreenName);
-    if (entry?.data !== data || Date.now() - entry.fetchedAt >= aperfFreshMs) throw new Error('暂时无法确认最新数据，请重试。');
-    if (entry.unrated) return 'unrated';
-    let cache;
-    const key = preparedCacheKey(contestScreenName);
+async function savePreparedAPerfs(contestScreenName, identity, data) {
     try {
-        cache = await caches.open(preparedCacheName);
+        const cache = await caches.open(preparedCacheName);
+        const key = preparedCacheKey(contestScreenName);
         await cache.put(key, new Response(JSON.stringify(data), {
-            headers: { 'Content-Type': 'application/json', 'X-APerf-Revision': entry.identity }
+            headers: { 'Content-Type': 'application/json', 'X-APerf-Revision': identity }
         }));
+        try {
+            const others = (await cache.keys()).filter(request => request.url !== key);
+            await Promise.allSettled(others.slice(0, Math.max(0, others.length - 2)).map(request => cache.delete(request)));
+        } catch {
+            // The matching dictionary is already saved.
+        }
+        return true;
     } catch {
-        return 'page-only';
+        return false;
     }
-    try {
-        const others = (await cache.keys()).filter(request => request.url !== key);
-        await Promise.allSettled(others.slice(0, Math.max(0, others.length - 2)).map(request => cache.delete(request)));
-    } catch {
-        // A cleanup failure does not invalidate the saved dictionary.
-    }
-    return 'saved';
 }
 
-async function getAPerfs(contestScreenName, onProgress) {
+async function getAPerfs(contestScreenName, { onProgress, quiet = false } = {}) {
     const cached = aperfCache.get(contestScreenName);
-    if (cached && Date.now() - cached.fetchedAt < aperfFreshMs) return cached.data;
+    if (cached?.manifest && cached.manifest === datasetManifestCache?.data &&
+        Date.now() - datasetManifestCache.fetchedAt < aperfFreshMs) return cached.data;
     let pending = aperfRequests.get(contestScreenName);
     if (!pending) {
         pending = { listeners: new Set() };
         aperfRequests.set(contestScreenName, pending);
-        pending.request = loadContestAPerfs(contestScreenName, cached, progress => {
+        const load = () => loadContestAPerfs(contestScreenName, cached, progress => {
             pending.progress = progress;
             for (const listener of pending.listeners) listener(progress);
-        }).finally(() => aperfRequests.delete(contestScreenName));
+        });
+        const locks = globalThis.navigator?.locks;
+        const request = locks ? locks.request(preparedCacheKey(contestScreenName), load) : load();
+        pending.request = request.finally(() => aperfRequests.delete(contestScreenName));
     }
-    if (!onProgress) return pending.request;
-    pending.listeners.add(onProgress);
+    if (onProgress) pending.listeners.add(onProgress);
     try {
-        if (pending.progress) onProgress(pending.progress);
+        if (pending.progress) onProgress?.(pending.progress);
         return await pending.request;
-    } finally {
-        pending.listeners.delete(onProgress);
-    }
-}
-
-async function loadContestAPerfs(contestScreenName, cached, report) {
-    try {
-        let manifest = await loadDatasetManifest();
-        for (let attempt = 0; attempt < 2; attempt++) {
-            const plan = planAPerfDownload(manifest, contestScreenName);
-            try {
-                const data = cached?.identity === plan.identity ? cached.data
-                    : await readPreparedAPerfs(contestScreenName, plan.identity) ?? await reconstructAPerfs(plan, report);
-                aperfCache.clear();
-                aperfCache.set(contestScreenName, { data, identity: plan.identity, unrated: plan.unrated, fetchedAt: Date.now() });
-                return data;
-            } catch (error) {
-                if (error.status !== 404 || attempt === 1) throw error;
-                // A deployment can replace old content hashes between requests.
-                datasetManifestCache = undefined;
-                manifest = await loadDatasetManifest();
-            }
-        }
     } catch (error) {
+        if (quiet) throw error;
         if (cached && Date.now() - cached.fetchedAt <= aperfFallbackMs) {
             EManager.addWarningSet('暂时不可用，临时使用本页最近 10 分钟内的 APerf；新用户使用默认值。');
             EManager.print();
@@ -586,40 +563,92 @@ async function loadContestAPerfs(contestScreenName, cached, report) {
         EManager.addErrorMessage(`APerf 获取失败：${error.message}`);
         EManager.print();
         throw error;
+    } finally {
+        if (onProgress) pending.listeners.delete(onProgress);
     }
 }
 
+async function loadContestAPerfs(contestScreenName, cached, report) {
+    let manifest = await loadDatasetManifest();
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const plan = planAPerfDownload(manifest, contestScreenName);
+        const matchesMemory = cached?.identity === plan.identity;
+        const prepared = matchesMemory ? undefined : await readPreparedAPerfs(contestScreenName, plan.identity);
+        let data = matchesMemory ? cached.data : prepared;
+        if (data === undefined) {
+            try {
+                data = await reconstructAPerfs(plan, report);
+            } catch (error) {
+                if (error.status !== 404 || attempt === 2) throw error;
+                // A deployment can replace old content hashes between requests.
+                manifest = await loadDatasetManifest(true);
+                continue;
+            }
+            if (datasetManifestCache.data !== manifest || Date.now() - datasetManifestCache.fetchedAt >= aperfFreshMs) {
+                const current = await loadDatasetManifest();
+                if (planAPerfDownload(current, contestScreenName).identity !== plan.identity) {
+                    manifest = current;
+                    continue;
+                }
+                manifest = current;
+            }
+        }
+        const saved = Boolean(prepared || (matchesMemory && cached.saved))
+            || (!plan.unrated && await savePreparedAPerfs(contestScreenName, plan.identity, data));
+        aperfCache.clear();
+        aperfCache.set(contestScreenName, { data, identity: plan.identity, saved, manifest, fetchedAt: Date.now() });
+        return data;
+    }
+    throw new Error('赛前数据在下载期间更新，请稍后重试。');
+}
+
 function registerAPerfDownload() {
-    const match = document.location.pathname.match(/^\/contests\/([A-Za-z0-9_-]+)(?:\/standings(?:\/(?:virtual|extended))?)?\/?$/);
-    const container = document.getElementById('main-container');
-    if (!match || !container) return;
+    const match = document.location.pathname.match(/^\/contests\/([A-Za-z0-9_-]+)(?:\/|$)/);
+    if (!match || !document.body) return;
 
     const contest = match[1];
     const panel = document.createElement('div');
-    panel.className = 'well well-sm';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-default btn-sm';
-    button.textContent = '赛前下载 APerf';
+    panel.className = 'panel panel-default';
+    panel.hidden = true;
+    panel.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:19;margin:0;padding:5px 8px;max-width:calc(100% - 24px);font-size:12px;pointer-events:none';
     const progress = document.createElement('progress');
     progress.max = 100;
     progress.hidden = true;
-    progress.style.verticalAlign = 'middle';
+    progress.style.cssText = 'width:64px;vertical-align:middle';
     progress.setAttribute('aria-label', 'APerf 下载进度');
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
-    status.textContent = '下载后可在此浏览器复用。';
-    panel.append(button, ' ', progress, ' ', status);
-    container.prepend(panel);
+    panel.append(progress, ' ', status);
+    document.body.append(panel);
 
-    button.addEventListener('click', async () => {
-        button.disabled = true;
-        progress.hidden = false;
-        progress.removeAttribute('value');
-        status.textContent = '正在检查赛前数据…';
+    let running = false;
+    let readyRevision;
+    const timer = setInterval(() => {
+        if (!document.hidden) return update();
+    }, aperfFreshMs);
+    async function update() {
+        if (running) return;
+        running = true;
         let lastUpdate = 0;
         try {
-            const result = await prepareContestAPerfs(contest, ({ file, files, loaded, total }) => {
+            const manifest = await loadDatasetManifest();
+            const details = manifest.contests.find(row => row.contestScreenName === contest);
+            if (!details) return;
+            const plan = planAPerfDownload(manifest, contest);
+            if (plan.unrated || Date.now() / 1000 >= details.startTime + details.duration) {
+                panel.hidden = true;
+                clearInterval(timer);
+                return;
+            }
+            if (plan.identity === readyRevision) {
+                panel.hidden = true;
+                return;
+            }
+            panel.hidden = false;
+            progress.hidden = false;
+            progress.removeAttribute('value');
+            status.textContent = '正在准备 APerf…';
+            await getAPerfs(contest, { quiet: true, onProgress: ({ file, files, loaded, total }) => {
                 const now = Date.now();
                 if (loaded > 0 && loaded !== total && now - lastUpdate < 200) return;
                 lastUpdate = now;
@@ -633,21 +662,20 @@ function registerAPerfDownload() {
                     progress.removeAttribute('value');
                     status.textContent = part + '已下载 ' + formatBytes(loaded);
                 }
-            });
-            progress.hidden = result === 'unrated';
+            } });
+            const entry = aperfCache.get(contest);
+            readyRevision = entry.identity;
             progress.value = 100;
-            status.textContent = {
-                saved: '已保存，开赛后用这个浏览器打开榜单即可复用。',
-                'page-only': '已下载，浏览器未能保存。请保留当前页面。',
-                unrated: '这场比赛无需下载 APerf。'
-            }[result];
-        } catch (error) {
+            status.textContent = entry.saved ? 'APerf 已保存' : 'APerf 已下载，仅在本页可用';
+        } catch {
+            panel.hidden = false;
             progress.hidden = true;
-            status.textContent = '下载失败：' + error.message;
+            status.textContent = 'APerf 暂不可用，将自动重试';
         } finally {
-            button.disabled = false;
+            running = false;
         }
-    });
+    }
+    return update();
 }
 // [start, end]
 class Range {
@@ -2394,13 +2422,13 @@ elements.forEach((element) => {
     `;
 });*/
 
+registerAPerfDownload();
 const controller = new ConfigController();
 {
     controller.register();
     if (!getConfig("close_estimator"))
         add();
 }
-registerAPerfDownload();
 if (isStandingsPage()) {
     const controller = new StandingsPageController();
     controller.register();

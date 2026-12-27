@@ -21,8 +21,8 @@ const provider = script.slice(script.indexOf('// Native ac-predictor-better'), p
 const expected = JSON.parse(fs.readFileSync(path.join(site, 'expected-test-data')));
 const baseURL = 'https://example.github.io/predictor';
 
-function setup({ decoded = false, missingBlobOnce = false, prepared, manifestOverride = manifest => manifest, chunkDelay = 0 } = {}) {
-    let now = Date.now();
+function setup({ decoded = false, missingBlobOnce = false, prepared, manifestOverride = manifest => manifest, chunkDelay = 0, initialNow = Date.now(), locks } = {}) {
+    let now = initialNow;
     let unavailable = false;
     const calls = [], warnings = [], errors = [];
     const idleTimers = new Map();
@@ -37,6 +37,7 @@ function setup({ decoded = false, missingBlobOnce = false, prepared, manifestOve
     const context = vm.createContext({
         Date: { now: () => now, parse: Date.parse },
         Response, Blob, DecompressionStream, TextDecoder, Uint8Array, AbortController,
+        navigator: { locks },
         setTimeout(resolve, delay) {
             if (delay !== 60000) return resolve();
             const id = Symbol();
@@ -144,11 +145,12 @@ test('503 responses are retried with a bounded fallback and unknown contests pro
 test('preload reports byte progress, shares the active request and survives reopening', async () => {
     const prepared = new Map();
     const before = setup({ prepared, chunkDelay: 45000 });
-    const [saved, data] = await Promise.all([
-        before.run('const updates = []; prepareContestAPerfs("live", update => updates.push(update))'),
+    const [downloaded, data] = await Promise.all([
+        before.run('const updates = []; getAPerfs("live", { onProgress: update => updates.push(update) })'),
         before.run('getAPerfs("live")'),
     ]);
-    assert.equal(saved, 'saved');
+    assert.strictEqual(downloaded, data);
+    assert.equal(prepared.size, 1);
     assert.equal(data.lateEntrant, 2300);
     assert.equal(before.calls.filter(path => path.endsWith('.gz')).length, 1);
     const updates = before.run('updates');
@@ -169,40 +171,100 @@ test('preload reports byte progress, shares the active request and survives reop
 test('updated prior scores invalidate the saved dictionary and blocked storage is reported', async () => {
     const prepared = new Map();
     const original = setup({ prepared });
-    await original.run('prepareContestAPerfs("live")');
+    await original.run('getAPerfs("live")');
     const refreshed = setup({ prepared, manifestOverride(manifest) {
         manifest.tracks.algorithm.revisions[131] = 'changed';
         return manifest;
     } });
     await refreshed.run('getAPerfs("live")');
     assert.equal(refreshed.calls.filter(path => path.endsWith('.gz')).length, 1);
-    assert.equal(await setup().run('prepareContestAPerfs("live")'), 'page-only');
+    assert.equal([...prepared.values()][0].headers.get('X-APerf-Revision'), 'changed');
+    const blocked = setup();
+    await blocked.run('getAPerfs("live")');
+    assert.equal(blocked.run('aperfCache.get("live").saved'), false);
 });
 
-test('contest homepage button starts a download and reports a saved copy', async () => {
-    const client = setup({ prepared: new Map() });
+function contestPage(client, pathname) {
     const createElement = () => ({
         style: {},
         setAttribute() {},
         removeAttribute() {},
         append(...items) { this.items = items; },
-        addEventListener(type, callback) { this[type] = callback; },
     });
-    const container = { prepend(panel) { this.panel = panel; } };
+    const body = createElement();
+    let poll;
     client.context.document = {
-        location: { pathname: '/contests/live' },
-        getElementById: () => container,
+        location: { pathname },
+        body,
         createElement,
     };
-    client.run('registerAPerfDownload()');
-    const [button, , progress, , status] = container.panel.items;
-    const downloading = button.click();
-    assert.equal(button.disabled, true);
-    assert.equal(progress.hidden, false);
-    await downloading;
-    assert.equal(button.disabled, false);
+    client.context.setInterval = callback => { poll = callback; return 1; };
+    client.context.clearInterval = () => { poll = undefined; };
+    return { body, poll: () => poll?.(), download: client.run('registerAPerfDownload()') };
+}
+
+test('an upcoming contest task page downloads automatically with a fixed noninteractive indicator', async () => {
+    const client = setup({ initialNow: 2999000, prepared: new Map() });
+    const { body, download } = contestPage(client, '/contests/live/tasks/live_a');
+    await download;
+    const [panel] = body.items;
+    const [progress, , status] = panel.items;
+    assert.match(panel.style.cssText, /position:fixed;left:12px;bottom:12px/);
+    assert.match(panel.style.cssText, /pointer-events:none/);
     assert.equal(progress.value, 100);
     assert.match(status.textContent, /已保存/);
+    assert.equal(client.calls.filter(path => path.endsWith('.gz')).length, 1);
+});
+
+test('automatic downloads skip finished contests and reuse a completed download in another tab', async () => {
+    const finished = setup({ initialNow: 3100000 });
+    await contestPage(finished, '/contests/live/submit').download;
+    assert.deepEqual(finished.calls, ['/predictor/manifest']);
+
+    const prepared = new Map();
+    let tail = Promise.resolve();
+    const locks = { request(_name, callback) {
+        const request = tail.then(callback);
+        tail = request.catch(() => {});
+        return request;
+    } };
+    const options = { initialNow: 3000000, prepared, locks };
+    const task = setup(options);
+    const standings = setup(options);
+    await Promise.all([
+        contestPage(task, '/contests/live/tasks/live_a').download,
+        contestPage(standings, '/contests/live/standings').download,
+        standings.run('getAPerfs("live")'),
+    ]);
+    assert.equal([...task.calls, ...standings.calls].filter(path => path.endsWith('.gz')).length, 1);
+});
+
+test('a slow preload checks the current remote revision before saving', async () => {
+    const prepared = new Map();
+    let manifests = 0;
+    const client = setup({ prepared, chunkDelay: 45000, manifestOverride(manifest) {
+        if (++manifests > 1) manifest.tracks.algorithm.revisions[131] = 'recalculated';
+        return manifest;
+    } });
+    await client.run('getAPerfs("live")');
+    assert.equal(client.calls.filter(path => path.endsWith('.gz')).length, 2);
+    assert.equal([...prepared.values()][0].headers.get('X-APerf-Revision'), 'recalculated');
+});
+
+test('a contest page refreshes its saved data after the remote history revision changes', async () => {
+    const prepared = new Map();
+    let revised = false;
+    const client = setup({ initialNow: 3000000, prepared, manifestOverride(manifest) {
+        if (revised) manifest.tracks.algorithm.revisions[131] = 'new-revision';
+        return manifest;
+    } });
+    const page = contestPage(client, '/contests/live/tasks');
+    await page.download;
+    revised = true;
+    client.tick(61000);
+    await page.poll();
+    assert.equal(client.calls.filter(path => path.endsWith('.gz')).length, 2);
+    assert.equal([...prepared.values()][0].headers.get('X-APerf-Revision'), 'new-revision');
 });
 
 test('exported installers use the deployment base, including the previous Pages update URL', () => {

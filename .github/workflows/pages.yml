@@ -7,6 +7,12 @@ on:
         description: 'Skip additional public user histories (faster, capped performances may be less accurate)'
         type: boolean
         default: false
+      refresh_from:
+        description: 'Refetch Algorithm results from a JST date (YYYY-MM-DD) or contest ID, e.g. abc430'
+        type: string
+      refresh_through:
+        description: 'Last JST date or contest ID to refetch (inclusive, optional)'
+        type: string
   schedule:
     - cron: '7,22,37,52 * * * *'
   push:
@@ -61,9 +67,13 @@ jobs:
         timeout-minutes: 240
         env:
           RESULTS_ONLY: ${{ inputs.results_only }}
+          REFRESH_FROM: ${{ inputs.refresh_from }}
+          REFRESH_THROUGH: ${{ inputs.refresh_through }}
         run: |
           args=()
           if [ "$RESULTS_ONLY" = true ]; then args+=(-results-only); fi
+          if [ -n "$REFRESH_FROM" ]; then args+=("-refresh-from=$REFRESH_FROM"); fi
+          if [ -n "$REFRESH_THROUGH" ]; then args+=("-refresh-through=$REFRESH_THROUGH"); fi
           build/ac-predictor sync -data .sync-state "${args[@]}"
       - name: Persist progress even if upstream sync failed
         if: ${{ always() && !cancelled() && (steps.sync.outcome == 'success' || steps.sync.outcome == 'failure') }}
@@ -73,7 +83,7 @@ jobs:
       - name: Keep existing publication on sync failure
         if: ${{ steps.sync.outcome != 'success' }}
         run: |
-          echo 'Sync failed or timed out. Cached progress was saved; the previous Pages deployment is unchanged. Rerun to resume.' >&2
+          echo 'Sync failed or timed out. Cached progress was saved; the previous Pages deployment is unchanged. Rerun with the same inputs to resume.' >&2
           exit 1
       - name: Export compressed data and Pages userscript
         env:

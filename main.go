@@ -44,6 +44,8 @@ func run(ctx context.Context, args []string) error {
 	switch command {
 	case "sync":
 		flags.BoolVar(&options.full, "full", false, "scan the entire AtCoder contest archive")
+		flags.StringVar(&options.refreshFrom, "refresh-from", "", "refetch rated Algorithm results from a JST date (YYYY-MM-DD) or contest ID, inclusive")
+		flags.StringVar(&options.refreshThrough, "refresh-through", "", "last JST date (YYYY-MM-DD) or contest ID to refetch, inclusive")
 		flags.StringVar(&options.catalog, "catalog", "", "import an existing contest-details.json instead of fetching the catalog")
 		flags.StringVar(&options.resultsDir, "results-dir", "", "read <contest>.json files locally instead of fetching results")
 	case "serve":
@@ -63,6 +65,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() > 0 || options.delay < 0 || *spacing < 0 || period < 0 {
 		return errors.New("unexpected argument or negative interval")
+	}
+	if options.refreshThrough != "" && options.refreshFrom == "" {
+		return errors.New("-refresh-through requires -refresh-from")
 	}
 	if (cert == "") != (key == "") {
 		return errors.New("for HTTPS, specify both -cert and -key")

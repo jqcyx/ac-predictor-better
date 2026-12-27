@@ -31,7 +31,7 @@ case "${1:-}" in
     git -C .sync-state config user.name github-actions[bot]
     git -C .sync-state config user.email '41898282+github-actions[bot]@users.noreply.github.com'
     [ ! -f .sync-state/state.gob ] || git -C .sync-state add state.gob
-    [ ! -d .sync-state/results ] || git -C .sync-state add results
+    [ ! -d .sync-state/results ] || git -C .sync-state add -- results ':(exclude,glob)results/**/.partial-*'
     if [ -n "$(git -C .sync-state diff --cached --name-only)" ]; then
       git -C .sync-state commit -m 'Update public contest sync state'
       git -C .sync-state push origin HEAD:refs/heads/predictor-state

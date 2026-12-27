@@ -34,8 +34,9 @@ func (a average) value() float64 {
 }
 
 type appliedResult struct {
-	ID  string
-	End int64
+	ID       string
+	End      int64
+	Revision string
 }
 
 type track struct {
@@ -49,6 +50,7 @@ type state struct {
 	Algorithm track
 	Heuristic track
 	Pending   int
+	Revised   map[string]string
 }
 
 func (s *state) track(kind string) *track {
@@ -108,14 +110,14 @@ func refreshTrack(ctx context.Context, dir string, t *track, applied []appliedRe
 	}
 	start := len(t.Applied)
 	if start > len(applied) || !slices.Equal(t.Applied, applied[:start]) {
-		// A late result or a changed schedule can put a race before one already applied.
+		// Late, rescheduled and revised results can change the applied prefix.
 		t.Users, start = nil, 0
 	}
 	if t.Users == nil {
 		t.Users = make(map[string]average)
 	}
 	for _, r := range applied[start:] {
-		if err := scanResult(ctx, dir, r.ID, t.Users); err != nil {
+		if err := scanResult(ctx, dir, r, t.Users); err != nil {
 			return fmt.Errorf("apply %s: %w", r.ID, err)
 		}
 	}
@@ -215,7 +217,7 @@ func (t trackView) prefix(c contest) []appliedResult {
 func historicalAPerfs(ctx context.Context, dir string, prior []appliedResult) ([]byte, error) {
 	averages := make(map[string]average)
 	for _, result := range prior {
-		if err := scanResult(ctx, dir, result.ID, averages); err != nil {
+		if err := scanResult(ctx, dir, result, averages); err != nil {
 			return nil, err
 		}
 	}
